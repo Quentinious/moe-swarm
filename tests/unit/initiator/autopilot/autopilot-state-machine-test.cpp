@@ -108,7 +108,7 @@ TEST_F(AutopilotStateMachineTest, DeploymentIdIsPreservedDuringDisband) {
     EXPECT_FALSE(autopilot_->last_error_code().has_value());
 }
 
-TEST_F(AutopilotStateMachineTest, DisbandPublishesCommandAndWaitsForNeighborResult) {
+TEST_F(AutopilotStateMachineTest, DisbandPublishesActionAndWaitsForObservedStop) {
     const auto neighbor = registry_->join("agent-neighbor", "neighbor", 8ULL * 1024 * 1024 * 1024, "127.0.0.1");
     bool shutdown_called = false;
     deps.on_shutdown = [&shutdown_called] { shutdown_called = true; };
@@ -120,11 +120,10 @@ TEST_F(AutopilotStateMachineTest, DisbandPublishesCommandAndWaitsForNeighborResu
     EXPECT_FALSE(shutdown_called);
     const auto updated = registry_->find(neighbor.node_id);
     ASSERT_TRUE(updated.has_value());
-    EXPECT_EQ(updated->desired.action, types::AgentCommand::Disband);
-    EXPECT_GT(updated->desired.command_id, 0U);
+    EXPECT_EQ(updated->desired.action, types::Action::Disband);
 }
 
-TEST_F(AutopilotStateMachineTest, DisbandCompletesAfterSucceededCommandResult) {
+TEST_F(AutopilotStateMachineTest, DisbandCompletesAfterFreshStoppedObservation) {
     const auto neighbor = registry_->join("agent-neighbor", "neighbor", 8ULL * 1024 * 1024 * 1024, "127.0.0.1");
     bool shutdown_called = false;
     deps.on_shutdown = [this, &shutdown_called] {
@@ -136,15 +135,12 @@ TEST_F(AutopilotStateMachineTest, DisbandCompletesAfterSucceededCommandResult) {
     autopilot_->on_disband();
     const auto desired = registry_->find(neighbor.node_id);
     ASSERT_TRUE(desired.has_value());
-    ASSERT_EQ(desired->desired.action, types::AgentCommand::Disband);
+    ASSERT_EQ(desired->desired.action, types::Action::Disband);
 
     ObservedState observed;
     observed.seq = 1;
-    observed.command_results.push_back(CommandResult{
-        .command_id = desired->desired.command_id,
-        .status = CommandResultStatus::Succeeded,
-        .error = std::nullopt,
-    });
+    observed.deployment_id = desired->desired.deployment_id;
+    observed.rpc_state = types::RpcState::Stopped;
     EXPECT_EQ(registry_->observe(neighbor.node_id, observed), ObserveResult::Ok);
 
     loop_->run();
@@ -172,7 +168,7 @@ TEST_F(AutopilotStateMachineTest, DisbandDoesNotWaitForLostNeighbor) {
     autopilot_->on_disband();
 
     EXPECT_TRUE(shutdown_called);
-    EXPECT_EQ(registry_->find(neighbor.node_id)->desired.action, types::AgentCommand::Measure);
+    EXPECT_EQ(registry_->find(neighbor.node_id)->desired.action, types::Action::Measure);
 }
 
 TEST_F(AutopilotStateMachineTest, OnDisbandTransitionsDeployingToDisbanding) {

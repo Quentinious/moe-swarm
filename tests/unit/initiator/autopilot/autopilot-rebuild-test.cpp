@@ -97,28 +97,32 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     for (const auto& node_id : neighbours_) {
         const auto node = registry_->find(node_id);
         ASSERT_TRUE(node.has_value());
-        EXPECT_EQ(node->desired.action, types::AgentCommand::Prepare);
+        EXPECT_EQ(node->desired.action, types::Action::RpcRunning);
         EXPECT_EQ(node->desired.deployment_id, first_deployment_id);
+        ASSERT_TRUE(node->desired.rpc.has_value());
+        EXPECT_EQ(node->desired.rpc->mem_limit_bytes, 8ULL * types::kGib);
+        EXPECT_EQ(node->desired.rpc->threads, 8U);
+        EXPECT_GT(node->desired.rpc->rpc_mem_mib, 0U);
+        EXPECT_GT(node->desired.rpc->deadline.count(), 0);
     }
 
     // Mark the neighbour as lost in the registry, then notify autopilot.
     const auto lost_node_id = neighbours_.front();
     const auto previous_desired = registry_->find(lost_node_id);
     ASSERT_TRUE(previous_desired.has_value());
-    ASSERT_EQ(previous_desired->desired.action, types::AgentCommand::Prepare);
+    ASSERT_EQ(previous_desired->desired.action, types::Action::RpcRunning);
 
     ASSERT_TRUE(registry_->mark_lost(lost_node_id));
     autopilot_->on_node_lost(lost_node_id);
 
-    // The unavailable node keeps a release for the deployment it was preparing.
+    // The unavailable node keeps a stop action for the deployment it was preparing.
     const auto released_node = registry_->find(lost_node_id);
     ASSERT_TRUE(released_node.has_value());
-    EXPECT_EQ(released_node->desired.action, types::AgentCommand::Release);
+    EXPECT_EQ(released_node->desired.action, types::Action::RpcStopped);
     EXPECT_EQ(released_node->desired.deployment_id, first_deployment_id);
     EXPECT_FALSE(released_node->desired.layers.has_value());
-    EXPECT_GT(released_node->desired.command_id, previous_desired->desired.command_id);
 
-    // A returning node still receives the release that cancels its old prepare.
+    // A returning node still receives the stop action that cancels its old start.
     ObservedState returned_heartbeat;
     returned_heartbeat.seq = 1;
     returned_heartbeat.deployment_id = previous_desired->observed.deployment_id;
@@ -127,7 +131,7 @@ TEST_F(AutopilotRebuildTest, NodeLostDuringDeployingRestartsFromMeasure) {
     EXPECT_EQ(registry_->observe(lost_node_id, returned_heartbeat), ObserveResult::VersionMismatch);
     const auto returned_node = registry_->find(lost_node_id);
     ASSERT_TRUE(returned_node.has_value());
-    EXPECT_EQ(returned_node->desired.action, types::AgentCommand::Release);
+    EXPECT_EQ(returned_node->desired.action, types::Action::RpcStopped);
     EXPECT_EQ(returned_node->desired.deployment_id, first_deployment_id);
 
     // A new deployment attempt must have started.
@@ -172,8 +176,8 @@ TEST_F(AutopilotRebuildTest, MembershipChangesDuringDeployingAreDeferred) {
     EXPECT_EQ(autopilot_->deployment_id(), deployment_id);
 }
 
-// An excluded node that held RPC resources in the previous deployment must be released.
-TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesRelease) {
+// An excluded node that held RPC resources in the previous deployment must be stopped.
+TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesStopAction) {
     registry_->register_initiator("agent1", "initiator", MemoryBudget{8ULL * types::kGib, 8ULL * types::kGib},
                                   NodeCaps{8U, 20'000'000'000ULL});
     for (const auto& name : {std::string{"n2"}, std::string{"n3"}}) {
@@ -186,8 +190,8 @@ TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesRelease) {
     DesiredState previous_desired;
     previous_desired.deployment_id = 99;
     previous_desired.layers = LayerRange{0U, 1U};
-    previous_desired.action = types::AgentCommand::Prepare;
-    previous_desired.command_id = 0;
+    previous_desired.action = types::Action::RpcRunning;
+    previous_desired.rpc = RpcLaunchParameters{1, 1, 1, std::chrono::milliseconds{15000}};
     ASSERT_TRUE(registry_->set_desired(excluded.node_id, previous_desired));
     ASSERT_TRUE(registry_->mark_verified(excluded.node_id, 99, LayerRange{0U, 1U}));
 
@@ -204,9 +208,8 @@ TEST_F(AutopilotRebuildTest, ExcludedPreviouslyAssignedNodeReceivesRelease) {
     ASSERT_TRUE(desired.has_value());
     EXPECT_EQ(desired->desired.deployment_id, previous_observed.deployment_id);
     EXPECT_NE(desired->desired.deployment_id, autopilot_->deployment_id());
-    EXPECT_EQ(desired->desired.action, types::AgentCommand::Release);
+    EXPECT_EQ(desired->desired.action, types::Action::RpcStopped);
     EXPECT_FALSE(desired->desired.layers.has_value());
-    EXPECT_GT(desired->desired.command_id, previous_desired.command_id);
     EXPECT_EQ(autopilot_->phase(), types::DeployPhase::RpcStart);
 }
 

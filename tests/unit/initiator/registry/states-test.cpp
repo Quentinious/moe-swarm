@@ -96,34 +96,11 @@ TEST(LayerRange, EqualityComparesFirstAndEnd) {
     EXPECT_NE((LayerRange{0, 24}), (LayerRange{1, 24}));
 }
 
-TEST(AgentCommand, StringConversionRoundTripsAllCommands) {
-    constexpr std::array commands{types::AgentCommand::Measure,   types::AgentCommand::Prepare,
-                                  types::AgentCommand::Release,   types::AgentCommand::Message,
-                                  types::AgentCommand::LeaveDone, types::AgentCommand::Disband};
-    for (const auto command : commands) {
-        const auto parsed = types::parse_agent_command(types::to_string(command));
-        ASSERT_TRUE(parsed.has_value());
-        EXPECT_EQ(*parsed, command);
-    }
-    EXPECT_FALSE(types::parse_agent_command("unknown").has_value());
-}
-
 TEST(DesiredState, DefaultIsMeasureWithNoDeploymentAndNoLayers) {
     const DesiredState state;
     EXPECT_EQ(state.deployment_id, kNoDeployment);
     EXPECT_FALSE(state.layers.has_value());
-    EXPECT_EQ(state.action, types::AgentCommand::Measure);
-}
-
-TEST(CommandResultStatus, ParsesAndSerializesAllStates) {
-    constexpr std::array statuses{CommandResultStatus::Accepted, CommandResultStatus::Running,
-                                  CommandResultStatus::Succeeded, CommandResultStatus::Failed};
-    for (const auto status : statuses) {
-        const auto parsed = parse_command_result_status(to_string(status));
-        ASSERT_TRUE(parsed.has_value());
-        EXPECT_EQ(*parsed, status);
-    }
-    EXPECT_FALSE(parse_command_result_status("unknown").has_value());
+    EXPECT_EQ(state.action, types::Action::Measure);
 }
 
 TEST(ObservedState, DefaultIsStoppedWithoutPort) {
