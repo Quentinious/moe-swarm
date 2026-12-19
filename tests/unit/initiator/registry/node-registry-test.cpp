@@ -113,5 +113,55 @@ TEST(NodeRegistryObserve, EmptyDeploymentMapsToNoDeployment) {
     EXPECT_EQ(found->observed.deployment_id, kNoDeployment);
 }
 
+TEST(NodeRegistry, StoresInitiatorMemoryTelemetryForDeployment) {
+    NodeRegistry registry;
+    const auto initiator =
+        registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib}, NodeCaps{});
+
+    ASSERT_TRUE(registry.update_memory_telemetry(initiator.node_id, 4,
+                                                 MemoryTelemetry{
+                                                     .current_bytes = 5 * kGib,
+                                                     .limit_bytes = 8 * kGib,
+                                                     .peak_bytes = 6 * kGib,
+                                                 }));
+
+    const auto updated = registry.find(initiator.node_id);
+    ASSERT_TRUE(updated.has_value());
+    EXPECT_EQ(updated->observed.memory_deployment_id, 4U);
+    EXPECT_EQ(updated->observed.memory_current_bytes, 5 * kGib);
+    EXPECT_EQ(updated->observed.memory_limit_bytes, 8 * kGib);
+    EXPECT_EQ(updated->observed.memory_peak_bytes, 6 * kGib);
+}
+
+TEST(NodeRegistry, RejectsMemoryTelemetryForUnknownOrNeighborNodes) {
+    NodeRegistry registry;
+    const auto neighbor = registry.join("agent-1", "pc-1", 8 * kGib, "192.168.1.10");
+
+    const MemoryTelemetry telemetry{
+        .current_bytes = 1,
+        .limit_bytes = 2,
+        .peak_bytes = 1,
+    };
+
+    EXPECT_FALSE(registry.update_memory_telemetry("missing", 4, telemetry));
+    EXPECT_FALSE(registry.update_memory_telemetry(neighbor.node_id, 4, telemetry));
+}
+
+TEST(NodeRegistry, RejectsStaleInitiatorMemoryTelemetry) {
+    NodeRegistry registry;
+    const auto initiator =
+        registry.register_initiator("init-agent", "pc-0", MemoryBudget{8 * kGib, 7 * kGib}, NodeCaps{});
+    DesiredState desired;
+    desired.deployment_id = 5;
+    registry.set_desired(initiator.node_id, desired);
+
+    EXPECT_FALSE(registry.update_memory_telemetry(initiator.node_id, 4,
+                                                  MemoryTelemetry{
+                                                      .current_bytes = 1,
+                                                      .limit_bytes = 2,
+                                                      .peak_bytes = 1,
+                                                  }));
+}
+
 }  // namespace
 }  // namespace swarm::initiator

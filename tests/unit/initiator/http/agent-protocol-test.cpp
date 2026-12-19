@@ -44,6 +44,8 @@ using nlohmann::json;
         {"memory", {{"used_bytes", 5010112512ULL}, {"limit_bytes", 8589934592ULL}, {"peak_bytes", 5203034112ULL}}},
         {"measurements", {{"rtt_us", 420}, {"bandwidth_Bps", 112000000ULL}, {"cpu_score", 1.0}}},
         {"last_error", nullptr},
+        {"command_results", json::array({{{"command_id", 9}, {"status", "succeeded"}},
+                                         {{"command_id", 10}, {"status", "failed"}, {"error", "rpc_failed"}}})},
     };
 }
 
@@ -117,8 +119,15 @@ TEST(AgentProtocol, ParsesValidHeartbeat) {
     EXPECT_EQ(*parsed->rpc_port, 50052U);
     EXPECT_EQ(*parsed->progress_pct, 100);
     EXPECT_EQ(*parsed->memory_used_bytes, 5010112512ULL);
+    EXPECT_EQ(*parsed->memory_limit_bytes, 8589934592ULL);
+    EXPECT_EQ(*parsed->memory_peak_bytes, 5203034112ULL);
     EXPECT_EQ(*parsed->rtt_us, 420U);
     EXPECT_DOUBLE_EQ(*parsed->cpu_score, 1.0);
+    ASSERT_EQ(parsed->command_results.size(), 2U);
+    EXPECT_EQ(parsed->command_results[0].command_id, 9U);
+    EXPECT_EQ(parsed->command_results[0].status, CommandResultStatus::Succeeded);
+    EXPECT_EQ(parsed->command_results[1].status, CommandResultStatus::Failed);
+    EXPECT_EQ(parsed->command_results[1].error, "rpc_failed");
 }
 
 TEST(AgentProtocol, HeartbeatAcceptsOptionalFieldsAndStringDeployment) {
@@ -167,6 +176,22 @@ TEST(AgentProtocol, HeartbeatRejectsInvalidFields) {
     bad = valid_heartbeat_object();
     bad["measurements"]["cpu_score"] = -1.0;
     EXPECT_FALSE(parse_heartbeat_request(bad.dump(), "1", "application/json").has_value());
+
+    bad = valid_heartbeat_object();
+    bad["command_results"][0]["command_id"] = 0;
+    EXPECT_FALSE(parse_heartbeat_request(bad.dump(), "1", "application/json").has_value());
+
+    bad = valid_heartbeat_object();
+    bad["command_results"][0]["status"] = "unknown";
+    EXPECT_FALSE(parse_heartbeat_request(bad.dump(), "1", "application/json").has_value());
+
+    bad = valid_heartbeat_object();
+    bad["command_results"] = "succeeded";
+    EXPECT_FALSE(parse_heartbeat_request(bad.dump(), "1", "application/json").has_value());
+
+    bad = valid_heartbeat_object();
+    bad["command_results"].push_back(bad["command_results"][0]);
+    EXPECT_FALSE(parse_heartbeat_request(bad.dump(), "1", "application/json").has_value());
 }
 
 TEST(AgentProtocol, ParsesLeaveAndRejectsNoIdentity) {
@@ -185,17 +210,19 @@ TEST(AgentProtocol, SerializesDesiredAndReplies) {
     desired.rpc_mem_mib = 4608;
     desired.threads = 8;
     desired.deadline_ms = 180000;
+    desired.command_id = 17;
 
     const auto desired_json = to_json(desired);
     EXPECT_EQ(desired_json.at("action"), "rpc_running");
     EXPECT_EQ(desired_json.at("deployment_id"), 7);
+    EXPECT_EQ(desired_json.at("command_id"), 17);
     EXPECT_EQ(desired_json.at("mem_limit_bytes"), 8589934592ULL);
     EXPECT_EQ(desired_json.at("rpc_mem_mib"), 4608);
     EXPECT_EQ(desired_json.at("threads"), 8);
     EXPECT_EQ(desired_json.at("deadline_ms"), 180000);
 
     const auto minimal = to_json(DesiredAction{"measure", 0});
-    EXPECT_EQ(minimal, json({{"action", "measure"}, {"deployment_id", 0}}));
+    EXPECT_EQ(minimal, json({{"action", "measure"}, {"deployment_id", 0}, {"command_id", 0}}));
 
     JoinReply join_reply;
     join_reply.swarm_id = "swarm";
@@ -206,6 +233,7 @@ TEST(AgentProtocol, SerializesDesiredAndReplies) {
     EXPECT_EQ(join_json.at("heartbeat_ms"), 1000);
     EXPECT_EQ(join_json.at("loss_timeout_ms"), 3000);
     EXPECT_EQ(join_json.at("desired").at("action"), "measure");
+    EXPECT_EQ(join_json.at("desired").at("command_id"), 0);
 
     HeartbeatReply heartbeat_reply;
     heartbeat_reply.server_ts_mono_ns = 42;
@@ -215,8 +243,29 @@ TEST(AgentProtocol, SerializesDesiredAndReplies) {
     EXPECT_EQ(heartbeat_json.at("server_ts_mono_ns"), 42);
     EXPECT_EQ(heartbeat_json.at("next_heartbeat_ms"), 1000);
     EXPECT_EQ(heartbeat_json.at("desired").at("action"), "leave_allowed");
+    EXPECT_EQ(heartbeat_json.at("desired").at("command_id"), 0);
+    heartbeat_reply.confirmed_command_ids = {9, 10};
+    EXPECT_EQ(to_json(heartbeat_reply).at("confirmed_command_ids"), json::array({9, 10}));
 
     EXPECT_EQ(to_json(LeaveReply{}), json({{"requested", true}}));
+}
+
+TEST(AgentProtocol, MemoryObservationRequiresDeploymentId) {
+    auto body = valid_heartbeat_object();
+    body["rpc"].erase("deployment_id");
+
+    const auto parsed = parse_heartbeat_request(body.dump(), "1", "application/json");
+    EXPECT_FALSE(parsed.has_value());
+}
+
+TEST(AgentProtocol, RpcProgressAndMemoryRequireDeploymentId) {
+    auto body = valid_heartbeat_object();
+    body["rpc"].erase("deployment_id");
+    body["rpc"].erase("state");
+    body["rpc"].erase("port");
+    body.erase("memory");
+
+    EXPECT_FALSE(parse_heartbeat_request(body.dump(), "1", "application/json").has_value());
 }
 
 }  // namespace

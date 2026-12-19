@@ -1,5 +1,6 @@
 #include "http/agent_protocol.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -334,13 +335,56 @@ using nlohmann::json;
         !parse_heartbeat_measurements(body, out)) {
         return false;
     }
+    if ((out.progress_pct.has_value() || out.rpc_memory_current_bytes.has_value() ||
+         out.memory_used_bytes.has_value() || out.memory_limit_bytes.has_value() ||
+         out.memory_peak_bytes.has_value()) &&
+        !out.deployment_id.has_value()) {
+        return false;
+    }
     if (const auto error_it = body.find("last_error"); error_it != body.end()) {
+        out.last_error_present = true;
+
         if (error_it->is_null()) {
             out.last_error.reset();
         } else if (error_it->is_string()) {
             out.last_error = error_it->get<std::string>();
         } else {
             return false;
+        }
+    }
+    if (const auto results_it = body.find("command_results"); results_it != body.end()) {
+        if (!results_it->is_array()) {
+            return false;
+        }
+        for (const auto& item : *results_it) {
+            if (!item.is_object()) {
+                return false;
+            }
+            std::uint64_t command_id = 0;
+            std::string status_text;
+            if (!get_uint_field(item, "command_id", command_id) || command_id == 0 ||
+                !get_string(item, "status", status_text)) {
+                return false;
+            }
+            const auto status = parse_command_result_status(status_text);
+            if (!status.has_value()) {
+                return false;
+            }
+            const auto duplicate =
+                std::find_if(out.command_results.begin(), out.command_results.end(),
+                             [command_id](const CommandResult& result) { return result.command_id == command_id; });
+            if (duplicate != out.command_results.end()) {
+                return false;
+            }
+            CommandResult result{.command_id = command_id, .status = *status, .error = std::nullopt};
+            if (const auto result_error = item.find("error"); result_error != item.end()) {
+                if (result_error->is_string()) {
+                    result.error = result_error->get<std::string>();
+                } else if (!result_error->is_null()) {
+                    return false;
+                }
+            }
+            out.command_results.push_back(std::move(result));
         }
     }
     return true;
@@ -410,7 +454,8 @@ tl::expected<LeaveRequest, AgentParseError> parse_leave_request(std::string_view
 }
 
 nlohmann::json to_json(const DesiredAction& desired) {
-    nlohmann::json result{{"action", desired.action}, {"deployment_id", desired.deployment_id}};
+    nlohmann::json result{
+        {"action", desired.action}, {"deployment_id", desired.deployment_id}, {"command_id", desired.command_id}};
     if (desired.mem_limit_bytes.has_value()) {
         result["mem_limit_bytes"] = *desired.mem_limit_bytes;
     }
@@ -442,6 +487,7 @@ nlohmann::json to_json(const HeartbeatReply& reply) {
         {"server_ts_mono_ns", reply.server_ts_mono_ns},
         {"node_state", reply.node_state},
         {"desired", to_json(reply.desired)},
+        {"confirmed_command_ids", reply.confirmed_command_ids},
         {"next_heartbeat_ms", reply.next_heartbeat_ms},
         {"loss_timeout_ms", reply.loss_timeout_ms},
     };

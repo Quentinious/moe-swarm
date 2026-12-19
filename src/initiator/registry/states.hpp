@@ -3,7 +3,9 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "types/types.hpp"
 
@@ -149,7 +151,51 @@ struct NodeCaps {
 struct DesiredState {
     std::uint64_t deployment_id = kNoDeployment;
     std::optional<LayerRange> layers;
-    types::Action action = types::Action::Noop;
+    types::AgentCommand action = types::AgentCommand::Measure;
+    std::uint64_t command_id = 0;
+};
+
+enum class CommandResultStatus : std::uint8_t {
+    Accepted,
+    Running,
+    Succeeded,
+    Failed,
+};
+
+[[nodiscard]] constexpr std::string_view to_string(CommandResultStatus status) {
+    switch (status) {
+        case CommandResultStatus::Accepted:
+            return "accepted";
+        case CommandResultStatus::Running:
+            return "running";
+        case CommandResultStatus::Succeeded:
+            return "succeeded";
+        case CommandResultStatus::Failed:
+            return "failed";
+    }
+    return "failed";
+}
+
+[[nodiscard]] constexpr std::optional<CommandResultStatus> parse_command_result_status(std::string_view text) {
+    if (text == "accepted") {
+        return CommandResultStatus::Accepted;
+    }
+    if (text == "running") {
+        return CommandResultStatus::Running;
+    }
+    if (text == "succeeded") {
+        return CommandResultStatus::Succeeded;
+    }
+    if (text == "failed") {
+        return CommandResultStatus::Failed;
+    }
+    return std::nullopt;
+}
+
+struct CommandResult {
+    std::uint64_t command_id = 0;
+    CommandResultStatus status = CommandResultStatus::Accepted;
+    std::optional<std::string> error;
 };
 
 struct ObservedState {
@@ -157,7 +203,21 @@ struct ObservedState {
     RpcState rpc_state = RpcState::Stopped;
     std::uint16_t rpc_port = 0;
     std::uint64_t seq = 0;
+
     Measurements measurements;
+
+    std::optional<int> progress_pct;
+    std::optional<std::uint64_t> rpc_memory_current_bytes;
+    std::optional<std::string> last_error;
+
+    // Cgroup memory telemetry from the heartbeat. Values are valid only for
+    // memory_deployment_id; a new deployment must report fresh metrics.
+    std::optional<std::uint64_t> memory_current_bytes;
+    std::optional<std::uint64_t> memory_limit_bytes;
+    std::optional<std::uint64_t> memory_peak_bytes;
+    std::uint64_t memory_deployment_id = kNoDeployment;
+
+    std::vector<CommandResult> command_results;
     std::chrono::steady_clock::time_point last_seen{};
 };
 

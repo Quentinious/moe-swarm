@@ -83,7 +83,7 @@ bool NodeRegistry::set_desired(const std::string& node_id, DesiredState desired)
     return true;
 }
 
-ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState observed) {
+ObserveResult NodeRegistry::observe(const std::string& node_id, const ObservedState& observed) {
     std::lock_guard lock{mu_};
     const auto it = by_node_id_.find(node_id);
     if (it == by_node_id_.end()) {
@@ -114,6 +114,23 @@ ObserveResult NodeRegistry::observe(const std::string& node_id, ObservedState ob
     const bool version_mismatch =
         node.desired.deployment_id != kNoDeployment && node.observed.deployment_id != node.desired.deployment_id;
     return version_mismatch ? ObserveResult::VersionMismatch : ObserveResult::Ok;
+}
+
+bool NodeRegistry::update_memory_telemetry(const std::string& node_id, std::uint64_t deployment_id,
+                                           MemoryTelemetry telemetry) {
+    std::lock_guard lock{mu_};
+    const auto it = by_node_id_.find(node_id);
+    if (it == by_node_id_.end() || it->second.role != NodeRole::Initiator || deployment_id == kNoDeployment ||
+        it->second.desired.deployment_id > deployment_id) {
+        return false;
+    }
+
+    auto& observed = it->second.observed;
+    observed.memory_deployment_id = deployment_id;
+    observed.memory_current_bytes = telemetry.current_bytes;
+    observed.memory_limit_bytes = telemetry.limit_bytes;
+    observed.memory_peak_bytes = telemetry.peak_bytes;
+    return true;
 }
 
 bool NodeRegistry::mark_left(const std::string& node_id) {
